@@ -255,6 +255,17 @@ upload_token = api.generate_upload_token(
 api.upload_file(upload_token, df, access_token=access_token)
 ```
 
+#### Sources and schema (`polyteia_sdk_python_v2`)
+
+A dataset can hold the rows of several upload sources. An upload replaces the rows of one source and leaves the others as they are. To keep deliveries side by side, send each to a source of its own, named by a key; an unknown key makes the source:
+
+```python
+result = api.upload_file(ds_id, june, access_token, source="2026-06")
+api.wait_for_dataset_ingest(ds_id, result["ingestId"], access_token)
+```
+
+The data has to fit the dataset's schema; columns the schema doesn't have are left out. Read the schema with `get_dataset_schema`, and change it with `change_dataset_schema`. Adding optional columns keeps every row; any other change deletes all rows and needs `accept_data_loss=True`.
+
 
 ---
 

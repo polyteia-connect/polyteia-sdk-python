@@ -423,27 +423,10 @@ def update_dataset_source_timestamp(dataset_id: str, source_timestamp: str, acce
     )
 
 
-def set_dataset_partitioning(
-    ds_id: str, columns: Optional[Sequence[str]], access_token: str, API_URL: str = DEFAULT_API_URL,
-) -> dict:
-    """Partition a dataset by ``columns`` (coarsest first), or remove its
-    partitioning with ``None``. Existing data is not changed. Returns the
-    updated dataset."""
-    return rpc_call(
-        "dataset", "setDatasetPartitioning",
-        {"id": ds_id, "columns": list(columns) if columns is not None else None},
-        access_token=access_token, API_URL=API_URL, context="Set dataset partitioning",
-    )
-
-
-def get_dataset_partitioning(ds_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> Optional[List[str]]:
-    """Return a dataset's partition columns, or ``None`` when it is not
-    partitioned."""
-    return get_dataset_by_id(ds_id, access_token, API_URL).get("partitionColumns")
-
-
 def update_dataset_metadata(ds_id: str, columns: list, access_token: str, API_URL: str = DEFAULT_API_URL) -> dict:
-    """Update a dataset's column metadata. Returns the updated dataset."""
+    """Update a dataset's column labels, descriptions and compatible kinds.
+    Returns the updated dataset. Other column changes go through
+    :func:`change_dataset_schema`."""
     return rpc_call(
         "dataset", "updateDatasetColumns", {"id": ds_id, "columns": columns},
         access_token=access_token, API_URL=API_URL, context="Update dataset metadata",
@@ -460,36 +443,41 @@ def get_dataset_metadata_cols(ds_id: str, access_token: str, API_URL: str = DEFA
 # ---------------------------------------------------------------------------
 
 
-WRITE_MODES = ("replace", "replace_partitions", "upsert")
-
-
 def upload_file(
     dataset_id: str, df: pa.Table, access_token: str, API_URL: str = DEFAULT_API_URL,
-    mode: Optional[str] = None, key_columns: Optional[Sequence[str]] = None,
+    source: Optional[str] = None, name: Optional[str] = None,
 ) -> dict:
-    """Upload an Arrow table to a dataset as its data.
+    """Upload an Arrow table to one source of a dataset.
 
     NOTE: the previous major version required a separately generated upload
     token as the first argument. The Polyteia API now accepts a direct
     multipart upload, so this takes the ``dataset_id`` instead. The Arrow table
     is written to Parquet in memory and posted as multipart form data.
 
-    ``mode`` is one of :data:`WRITE_MODES`; without it the upload replaces the
-    whole dataset. ``replace_partitions`` needs the dataset to be partitioned
-    (:func:`set_dataset_partitioning`), ``upsert`` needs ``key_columns``.
+    The upload replaces the rows of one upload source and leaves the dataset's
+    other sources as they are:
+
+    - ``source``: a source's id or key. A key the dataset doesn't have yet
+      makes a new upload source with that key.
+    - ``name``: what a source this upload makes is called. Without ``source``,
+      a new source of this name is made.
+    - neither: the dataset's only upload source, made if it has none. A dataset
+      with several upload sources refuses the upload.
+
+    The table has to fit the dataset's schema; a dataset without one gets it
+    from this upload. Columns the schema doesn't have are left out.
 
     The ingest is asynchronous: the returned dict carries its ``ingestId``, to
-    pass to :func:`wait_for_dataset_ingest`.
+    pass to :func:`wait_for_dataset_ingest`, and the ``sourceId`` (``None``
+    when the upload makes its source).
     """
-    params = []
-    if mode is not None:
-        if mode not in WRITE_MODES:
-            raise PolyteiaAPIError(f"mode must be one of {WRITE_MODES}, got {mode!r}")
-        if isinstance(key_columns, str):
-            key_columns = [key_columns]
-        params = [("mode", mode)] + [("key", k) for k in key_columns or ()]
-        if mode != "replace":
-            _require_write_modes(dataset_id, access_token, API_URL)
+    params = {}
+    if source is not None:
+        params["source"] = source
+    if name is not None:
+        params["name"] = name
+    if params:
+        _require_upload_sources(dataset_id, access_token, API_URL)
 
     buffer = io.BytesIO()
     pq.write_table(df, buffer)
@@ -506,36 +494,36 @@ def upload_file(
         return {}
 
 
-def _require_write_modes(dataset_id: str, access_token: str, API_URL: str) -> None:
-    """Refuse a partial upload unless the API understands write modes.
+def _require_upload_sources(dataset_id: str, access_token: str, API_URL: str) -> None:
+    """Refuse an upload to a named source unless the API understands sources.
 
-    An API that predates them ignores ``?mode=`` and would replace the whole
-    dataset with the partial file. Probing with an unknown mode and no file
-    sends no data: a current API refuses the mode (400), an older one the
-    missing multipart body (415).
+    An API that predates them ignores ``source`` and ``name`` and would replace
+    the whole dataset. The probe sends a removed write mode and no file: an API
+    with sources refuses it as ``dataset.upload.mode-removed``.
     """
     try:
         rest_post(
             f"/api/upload/dataset/{dataset_id}",
             access_token=access_token, params={"mode": "__probe__"}, API_URL=API_URL,
-            context="Check upload write modes",
+            context="Check upload sources",
         )
     except PolyteiaAPIError as exc:
-        if exc.status_code == 400 and "mode must be one of" in str(exc.body):
+        if exc.code == "dataset.upload.mode-removed":
             return
-        if exc.status_code == 415:
+        if exc.status_code in (400, 415):
             raise PolyteiaAPIError(
-                "This Polyteia API does not support upload write modes; it would "
+                "This Polyteia API does not support upload sources; it would "
                 "replace the whole dataset. Nothing was uploaded.",
-                status_code=415, body=exc.body,
+                status_code=exc.status_code, body=exc.body,
             ) from exc
         raise
-    raise PolyteiaAPIError("Upload write-mode check got an unexpected success; nothing was uploaded.")
+    raise PolyteiaAPIError("Upload source check got an unexpected success; nothing was uploaded.")
 
 
 def get_dataset_ingest_status(ds_id: str, ingest_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> dict:
     """Return an upload's ingest status: ``{"status": "pending" | "running" |
-    "completed" | "failed", "errorMessage": ...}``."""
+    "completed" | "failed", "errorMessage": ..., "problems": [...],
+    "sourceId": ...}``. ``problems`` says why a file didn't fit the schema."""
     return rpc_call(
         "dataset", "getDatasetIngestStatus", {"id": ds_id, "ingestId": ingest_id},
         access_token=access_token, API_URL=API_URL, context="Get dataset ingest status",
@@ -559,7 +547,7 @@ def wait_for_dataset_ingest(
             return status
         if status["status"] == "failed":
             raise PolyteiaAPIError(
-                f"Ingest {ingest_id} of dataset {ds_id} failed: {status.get('errorMessage')}",
+                f"Ingest {ingest_id} of dataset {ds_id} failed: {_ingest_failure(status)}",
                 body=status,
             )
         if time.monotonic() >= deadline:
@@ -568,6 +556,185 @@ def wait_for_dataset_ingest(
                 body=status,
             )
         time.sleep(poll_interval)
+
+
+def _ingest_failure(status: dict) -> str:
+    """Why an ingest failed: its message, or the schema problems, which come without one."""
+    problems = status.get("problems") or []
+    if not problems:
+        return str(status.get("errorMessage"))
+    described = []
+    for problem in problems:
+        text = f"{problem.get('kind')}: {problem.get('column')}"
+        if problem.get("expected"):
+            text += f" (expected {problem['expected']})"
+        described.append(text)
+    prefix = f"{status['errorMessage']}; " if status.get("errorMessage") else ""
+    return prefix + "does not fit the dataset's schema: " + "; ".join(described)
+
+
+# ---------------------------------------------------------------------------
+# Dataset schema
+# ---------------------------------------------------------------------------
+
+
+def get_dataset_schema(ds_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> Optional[dict]:
+    """Return the schema version a dataset is at, or ``None`` before its first
+    import. The version carries ``id``, ``major``, ``minor`` and ``columns``,
+    each column with ``name``, ``type``, ``required``, ``description``,
+    ``label`` and ``physicalType``."""
+    return rpc_call(
+        "dataset", "schema/get", {"id": ds_id},
+        access_token=access_token, API_URL=API_URL, context="Get dataset schema",
+    )
+
+
+def list_dataset_schema_versions(ds_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> List[dict]:
+    """Return every version of a dataset's schema, newest first, each with
+    the ``changes`` it made."""
+    return rpc_call(
+        "dataset", "schema/listVersions", {"id": ds_id},
+        access_token=access_token, API_URL=API_URL, context="List dataset schema versions",
+    )
+
+
+def _schema_column_input(column: dict) -> dict:
+    """A column as the schema API takes it. ``name`` and ``type`` are needed;
+    a column read from :func:`get_dataset_schema` can be sent back as it is."""
+    return {
+        "name": column["name"],
+        "type": column["type"],
+        "required": bool(column.get("required", False)),
+        "description": column.get("description"),
+        "label": column.get("label") or column["name"],
+    }
+
+
+def preview_dataset_schema_change(
+    ds_id: str, columns: Sequence[dict], access_token: str, API_URL: str = DEFAULT_API_URL,
+) -> dict:
+    """Return what changing a dataset's schema to ``columns`` would do, without
+    doing it: ``kind`` (``first``, ``none``, ``minor`` or ``major``), the
+    ``version`` it makes, the ``changes``, and for a major what it ``destroys``.
+
+    A minor only adds optional columns and keeps every row. Any other change is
+    a major, which deletes every row of the dataset.
+    """
+    return rpc_call(
+        "dataset", "schema/preview",
+        {"id": ds_id, "columns": [_schema_column_input(c) for c in columns]},
+        access_token=access_token, API_URL=API_URL, context="Preview dataset schema change",
+    )
+
+
+_UNSET = object()
+
+
+def change_dataset_schema(
+    ds_id: str, columns: Sequence[dict], access_token: str, API_URL: str = DEFAULT_API_URL,
+    accept_data_loss: bool = False, expected_version_id=_UNSET,
+) -> dict:
+    """Change a dataset's schema to ``columns`` and return the updated dataset.
+
+    ``columns`` is the whole new column list, each with ``name`` and ``type``
+    and optionally ``required``, ``description`` and ``label``. Use
+    :func:`preview_dataset_schema_change` to see what a change would be.
+
+    A major change deletes every row of the dataset. On a dataset that holds
+    rows it is refused unless ``accept_data_loss`` is set, and it needs the
+    right to clear the dataset's data.
+
+    ``expected_version_id`` is the schema version the change was worked out
+    against; the change is refused if the schema moved on since. By default
+    it is the version the dataset is at when this is called.
+
+    Raises:
+        PolyteiaAPIError: when the change is refused. ``code`` is the reason:
+            ``data-loss-unconfirmed``, ``data-loss-forbidden``, ``stale``,
+            ``duplicate-column`` or ``reserved-column``.
+    """
+    if expected_version_id is _UNSET:
+        current = get_dataset_schema(ds_id, access_token, API_URL)
+        expected_version_id = current["id"] if current else None
+    result = rpc_call(
+        "dataset", "schema/change",
+        {
+            "id": ds_id,
+            "columns": [_schema_column_input(c) for c in columns],
+            "expectedVersionId": expected_version_id,
+            "acceptDataLoss": accept_data_loss,
+        },
+        access_token=access_token, API_URL=API_URL, context="Change dataset schema",
+    )
+    if not result.get("ok"):
+        reason = result.get("reason")
+        rows = f" ({result['rowCount']} rows)" if result.get("rowCount") is not None else ""
+        raise PolyteiaAPIError(
+            f"Change of dataset {ds_id}'s schema refused: {reason}{rows}",
+            code=reason, body=result,
+        )
+    return result["dataset"]
+
+
+# ---------------------------------------------------------------------------
+# Dataset sources
+# ---------------------------------------------------------------------------
+
+
+def list_dataset_sources(
+    ds_id: str, access_token: str, API_URL: str = DEFAULT_API_URL,
+    search: Optional[str] = None, source_type: Optional[str] = None, takes_uploads: Optional[bool] = None,
+) -> List[dict]:
+    """Return all of a dataset's sources. Each has ``id``, ``type``
+    (``upload``, ``form`` or ``subscription``), ``name``, ``key``,
+    ``rowCount``, ``importedAt`` and ``lastFailure``, among others.
+
+    ``search`` matches a source's name or key, ``source_type`` filters by type, and
+    ``takes_uploads`` keeps only the sources an upload can go to.
+    """
+    query = {"id": ds_id}
+    if search is not None:
+        query["search"] = search
+    if source_type is not None:
+        query["type"] = source_type
+    if takes_uploads is not None:
+        query["takesUploads"] = takes_uploads
+    sources: List[dict] = []
+    while True:
+        page = rpc_call(
+            "dataset", "sources/list", {**query, "offset": len(sources), "limit": 100},
+            access_token=access_token, API_URL=API_URL, context="List dataset sources",
+        )
+        sources.extend(page["items"])
+        if not page["items"] or len(sources) >= page["total"]:
+            return sources
+
+
+def clear_dataset_source(ds_id: str, source_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> None:
+    """Delete the rows a dataset holds from one source; the source stays. Needs
+    the right to clear the dataset's data."""
+    rpc_call(
+        "dataset", "sources/clear", {"id": ds_id, "sourceId": source_id},
+        access_token=access_token, API_URL=API_URL, context="Clear dataset source",
+    )
+
+
+def remove_dataset_source(ds_id: str, source_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> None:
+    """Delete a source together with its rows. Needs the right to clear the
+    dataset's data."""
+    rpc_call(
+        "dataset", "sources/remove", {"id": ds_id, "sourceId": source_id},
+        access_token=access_token, API_URL=API_URL, context="Remove dataset source",
+    )
+
+
+def reimport_dataset_source(ds_id: str, source_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> str:
+    """Import the file an upload source keeps again. Returns the ingest id,
+    for :func:`wait_for_dataset_ingest`."""
+    return rpc_call(
+        "dataset", "sources/reimport", {"id": ds_id, "sourceId": source_id},
+        access_token=access_token, API_URL=API_URL, context="Reimport dataset source",
+    )["ingestId"]
 
 
 def generate_upload_token(ds_id: str, content_type: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> str:
