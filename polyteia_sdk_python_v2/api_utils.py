@@ -460,7 +460,8 @@ def upload_file(
     - ``source``: a source's id or key. A key the dataset doesn't have yet
       makes a new upload source with that key.
     - ``name``: what a source this upload makes is called. Without ``source``,
-      a new source of this name is made.
+      every such upload makes a new source of this name, so rows add up across
+      runs; pass ``source`` to replace them.
     - neither: the dataset's only upload source, made if it has none. A dataset
       with several upload sources refuses the upload.
 
@@ -598,16 +599,23 @@ def list_dataset_schema_versions(ds_id: str, access_token: str, API_URL: str = D
     )
 
 
-def _schema_column_input(column: dict) -> dict:
-    """A column as the schema API takes it. ``name`` and ``type`` are needed;
-    a column read from :func:`get_dataset_schema` can be sent back as it is."""
-    return {
-        "name": column["name"],
-        "type": column["type"],
-        "required": bool(column.get("required", False)),
-        "description": column.get("description"),
-        "label": column.get("label") or column["name"],
-    }
+def _schema_column_inputs(columns: Sequence[dict], current: Optional[dict]) -> List[dict]:
+    """Columns as the schema API takes them. A field left out keeps the value
+    the column has in ``current``, so that a change doesn't drop labels,
+    descriptions or ``required`` by accident."""
+    stored = {c["name"]: c for c in (current or {}).get("columns", [])}
+    inputs = []
+    for column in columns:
+        before = stored.get(column["name"], {})
+        pick = lambda field, default: column[field] if field in column else before.get(field, default)
+        inputs.append({
+            "name": column["name"],
+            "type": column["type"],
+            "required": bool(pick("required", False)),
+            "description": pick("description", None),
+            "label": pick("label", None) or column["name"],
+        })
+    return inputs
 
 
 def preview_dataset_schema_change(
@@ -616,13 +624,17 @@ def preview_dataset_schema_change(
     """Return what changing a dataset's schema to ``columns`` would do, without
     doing it: ``kind`` (``first``, ``none``, ``minor`` or ``major``), the
     ``version`` it makes, the ``changes``, and for a major what it ``destroys``.
+    ``duplicateColumn``, ``reservedColumn`` and ``breaksForm`` say why the
+    change can't be made, if it can't.
 
-    A minor only adds optional columns and keeps every row. Any other change is
-    a major, which deletes every row of the dataset.
+    Changing only labels and descriptions makes no new version. A minor only
+    adds optional columns or makes columns optional, and keeps every row. Any
+    other change is a major, which deletes every row of the dataset.
     """
+    current = get_dataset_schema(ds_id, access_token, API_URL)
     return rpc_call(
         "dataset", "schema/preview",
-        {"id": ds_id, "columns": [_schema_column_input(c) for c in columns]},
+        {"id": ds_id, "columns": _schema_column_inputs(columns, current)},
         access_token=access_token, API_URL=API_URL, context="Preview dataset schema change",
     )
 
@@ -637,7 +649,8 @@ def change_dataset_schema(
     """Change a dataset's schema to ``columns`` and return the updated dataset.
 
     ``columns`` is the whole new column list, each with ``name`` and ``type``
-    and optionally ``required``, ``description`` and ``label``. Use
+    and optionally ``required``, ``description`` and ``label``; a column that
+    exists keeps those it is sent without. Use
     :func:`preview_dataset_schema_change` to see what a change would be.
 
     A major change deletes every row of the dataset. On a dataset that holds
@@ -651,16 +664,17 @@ def change_dataset_schema(
     Raises:
         PolyteiaAPIError: when the change is refused. ``code`` is the reason:
             ``data-loss-unconfirmed``, ``data-loss-forbidden``, ``stale``,
-            ``duplicate-column`` or ``reserved-column``.
+            ``duplicate-column`` or ``reserved-column``. A change that would
+            keep a form from writing to the dataset is refused with a 409.
     """
+    current = get_dataset_schema(ds_id, access_token, API_URL)
     if expected_version_id is _UNSET:
-        current = get_dataset_schema(ds_id, access_token, API_URL)
         expected_version_id = current["id"] if current else None
     result = rpc_call(
         "dataset", "schema/change",
         {
             "id": ds_id,
-            "columns": [_schema_column_input(c) for c in columns],
+            "columns": _schema_column_inputs(columns, current),
             "expectedVersionId": expected_version_id,
             "acceptDataLoss": accept_data_loss,
         },

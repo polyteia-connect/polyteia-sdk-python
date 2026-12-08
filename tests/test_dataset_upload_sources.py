@@ -162,18 +162,35 @@ def test_a_first_schema_expects_no_version(calls):
     assert calls[-1][1]["expectedVersionId"] is None
 
 
-def test_a_given_version_is_not_read_again(calls):
-    calls.answers = {"schema/change": {"ok": True, "kind": "major", "dataset": {}}}
+def test_a_given_version_is_expected(calls):
+    calls.answers = {"schema/get": {"id": "sv_3", "columns": []},
+                     "schema/change": {"ok": True, "kind": "major", "dataset": {}}}
 
     api.change_dataset_schema("ds_1", [{"name": "a", "type": "text"}], "tok",
                               expected_version_id="sv_2", accept_data_loss=True)
 
-    assert [c[0] for c in calls] == ["dataset.schema/change"]
-    assert calls[0][1]["acceptDataLoss"] is True
+    assert calls[-1][1]["expectedVersionId"] == "sv_2"
+    assert calls[-1][1]["acceptDataLoss"] is True
+
+
+def test_a_column_sent_without_its_details_keeps_them(calls):
+    stored = {"name": "a", "type": "text", "required": True, "description": "A", "label": "Ä",
+              "physicalType": "VARCHAR"}
+    calls.answers = {"schema/get": {"id": "sv_1", "columns": [stored]},
+                     "schema/change": {"ok": True, "kind": "minor", "dataset": {}}}
+
+    api.change_dataset_schema("ds_1", [{"name": "a", "type": "text"},
+                                       {"name": "b", "type": "number", "label": "B"}], "tok")
+
+    assert calls[-1][1]["columns"] == [
+        {"name": "a", "type": "text", "required": True, "description": "A", "label": "Ä"},
+        {"name": "b", "type": "number", "required": False, "description": None, "label": "B"},
+    ]
 
 
 def test_a_refused_schema_change_raises_its_reason(calls):
-    calls.answers = {"schema/change": {"ok": False, "reason": "data-loss-unconfirmed", "rowCount": 12}}
+    calls.answers = {"schema/get": None,
+                     "schema/change": {"ok": False, "reason": "data-loss-unconfirmed", "rowCount": 12}}
 
     with pytest.raises(PolyteiaAPIError, match=r"data-loss-unconfirmed \(12 rows\)") as exc:
         api.change_dataset_schema("ds_1", [{"name": "a", "type": "text"}], "tok", expected_version_id="sv_1")
@@ -182,13 +199,13 @@ def test_a_refused_schema_change_raises_its_reason(calls):
 
 
 def test_schema_columns_read_back_are_sent_without_their_physical_type(calls):
-    calls.answers = {"schema/preview": {"kind": "none"}}
+    calls.answers = {"schema/get": None, "schema/preview": {"kind": "none"}}
     column = {"name": "a", "type": "text", "required": True, "description": "A", "label": "Ä",
               "physicalType": "VARCHAR"}
 
     api.preview_dataset_schema_change("ds_1", [column], "tok")
 
-    assert calls[0][1]["columns"] == [{"name": "a", "type": "text", "required": True,
+    assert calls[-1][1]["columns"] == [{"name": "a", "type": "text", "required": True,
                                        "description": "A", "label": "Ä"}]
 
 
