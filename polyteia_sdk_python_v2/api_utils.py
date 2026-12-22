@@ -743,7 +743,9 @@ def _ingest_failure(status: dict) -> str:
             text += f" ({problem['rowCount']} rows of other sources)"
         described.append(text)
     prefix = f"{status['errorMessage']}; " if status.get("errorMessage") else ""
-    return prefix + "refused: " + "; ".join(described)
+    adoption = any(str(p.get("kind")).startswith(("data-loss-", "breaks-")) for p in problems)
+    reason = "adopting the schema was refused: " if adoption else "does not fit the dataset's schema: "
+    return prefix + reason + "; ".join(described)
 
 
 # ---------------------------------------------------------------------------
