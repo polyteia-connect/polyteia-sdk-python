@@ -239,6 +239,127 @@ def delete_org(org_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -
 
 
 # ---------------------------------------------------------------------------
+# Workspace attributes
+# ---------------------------------------------------------------------------
+# An organization defines which attributes its workspaces have; each workspace
+# holds its own values. Definitions need an organization admin, and so do the
+# value calls here.
+
+
+def _workspace_attribute_call(procedure: str, params: dict, access_token: str, API_URL: str, context: str):
+    return rpc_call(
+        "enterprise", f"workspaceAttribute/{procedure}", params,
+        access_token=access_token, API_URL=API_URL, context=context,
+    )
+
+
+def list_workspace_attribute_definitions(org_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> dict:
+    """Return an organization's workspace attributes as
+    ``{"definitions": [...], "activeWorkspaceCount": n}``. Each definition has
+    ``id``, ``key``, ``kind`` (``system`` or ``custom``), ``type``, ``required``
+    and ``filledCount``, the number of active workspaces holding a value."""
+    return _workspace_attribute_call(
+        "listDefinitions", {"organizationId": org_id}, access_token, API_URL, "List workspace attributes",
+    )
+
+
+def get_workspace_attribute_fill_status(
+    org_id: str, definition_id: str, access_token: str, API_URL: str = DEFAULT_API_URL,
+) -> dict:
+    """Return the active workspaces with and without a value for one attribute,
+    as ``{"withValue": [...], "withoutValue": [...]}`` of ``{"id", "name"}``."""
+    return _workspace_attribute_call(
+        "getFillStatus", {"organizationId": org_id, "definitionId": definition_id},
+        access_token, API_URL, "Workspace attribute fill status",
+    )
+
+
+def add_system_workspace_attribute(
+    org_id: str, system_key: str, access_token: str, API_URL: str = DEFAULT_API_URL,
+    required: bool = False, workspace_admins_can_edit: bool = False,
+) -> dict:
+    """Add an attribute from the platform's catalog, e.g. ``bundesland`` or
+    ``regionalschluessel``. Its type and allowed values come from the catalog.
+    Returns the definition."""
+    return _workspace_attribute_call(
+        "addSystemDefinition",
+        {"organizationId": org_id, "definition": {
+            "systemKey": system_key, "required": required, "workspaceAdminsCanEdit": workspace_admins_can_edit,
+        }},
+        access_token, API_URL, f"Add workspace attribute {system_key}",
+    )
+
+
+def get_or_add_system_workspace_attribute(
+    org_id: str, system_key: str, access_token: str, API_URL: str = DEFAULT_API_URL,
+    required: bool = False, workspace_admins_can_edit: bool = False,
+) -> dict:
+    """Return the organization's definition of a catalog attribute, adding it
+    first if the organization doesn't have it. An existing one is returned as is."""
+    listing = list_workspace_attribute_definitions(org_id, access_token, API_URL)
+    for definition in listing["definitions"]:
+        if definition["key"] == system_key:
+            return definition
+    return add_system_workspace_attribute(
+        org_id, system_key, access_token, API_URL,
+        required=required, workspace_admins_can_edit=workspace_admins_can_edit,
+    )
+
+
+def create_custom_workspace_attribute(
+    org_id: str, definition: dict, access_token: str, API_URL: str = DEFAULT_API_URL,
+) -> dict:
+    """Create an attribute of the organization's own. ``definition`` takes
+    ``key``, ``name``, ``description``, ``type``, ``typeConfig``, ``required``,
+    ``allowMultiple``, ``minValues``, ``maxValues``, ``rules`` and
+    ``workspaceAdminsCanEdit``. Returns the definition."""
+    return _workspace_attribute_call(
+        "createCustomDefinition", {"organizationId": org_id, "definition": definition},
+        access_token, API_URL, "Create workspace attribute",
+    )
+
+
+def update_workspace_attribute(
+    org_id: str, definition_id: str, patch: dict, access_token: str, API_URL: str = DEFAULT_API_URL,
+) -> dict:
+    """Change the fields named in ``patch``. Of a catalog attribute only
+    ``required`` and ``workspaceAdminsCanEdit`` can change. Returns the definition."""
+    return _workspace_attribute_call(
+        "updateDefinition", {"organizationId": org_id, "definitionId": definition_id, "patch": patch},
+        access_token, API_URL, "Update workspace attribute",
+    )
+
+
+def delete_workspace_attribute(
+    org_id: str, definition_id: str, access_token: str, API_URL: str = DEFAULT_API_URL,
+) -> int:
+    """Delete an attribute together with every workspace's value for it.
+    Returns how many values were deleted."""
+    return _workspace_attribute_call(
+        "deleteDefinition", {"organizationId": org_id, "definitionId": definition_id},
+        access_token, API_URL, "Delete workspace attribute",
+    )["deletedValueCount"]
+
+
+def get_workspace_attributes(ws_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> dict:
+    """Return a workspace's attribute values, keyed by attribute key. A key
+    without a value is left out."""
+    return _workspace_attribute_call(
+        "getWorkspaceValues", {"workspaceId": ws_id}, access_token, API_URL, "Get workspace attributes",
+    )["values"]
+
+
+def set_workspace_attributes(ws_id: str, values: dict, access_token: str, API_URL: str = DEFAULT_API_URL) -> dict:
+    """Set a workspace's values for the keys in ``values``; other keys keep
+    theirs, and ``None`` clears one. Each value is checked against its
+    attribute, and a 422 lists the ones refused. Returns all values after the write."""
+    return _workspace_attribute_call(
+        "setWorkspaceValues", {"workspaceId": ws_id, "values": values},
+        access_token, API_URL, "Set workspace attributes",
+    )["values"]
+
+
+# ---------------------------------------------------------------------------
 # Datasets
 # ---------------------------------------------------------------------------
 
