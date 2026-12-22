@@ -151,7 +151,7 @@ def test_a_file_that_does_not_fit_raises_its_problems(statuses):
         {"kind": "incompatible-type", "column": "id", "sourceColumn": "id", "expected": "BIGINT"},
     ]})
 
-    with pytest.raises(PolyteiaAPIError, match=r"missing-column: year; incompatible-type: id \(expected BIGINT\)"):
+    with pytest.raises(PolyteiaAPIError, match=r"does not fit the dataset's schema: missing-column: year; incompatible-type: id \(expected BIGINT\)"):
         api.wait_for_dataset_ingest("ds_1", "ing_1", "tok")
 
 
@@ -161,7 +161,7 @@ def test_a_refused_adoption_raises_its_problems(statuses):
         {"kind": "breaks-form", "column": "year"},
     ]})
 
-    with pytest.raises(PolyteiaAPIError, match=r"data-loss-unconfirmed \(12 rows of other sources\); breaks-form: year"):
+    with pytest.raises(PolyteiaAPIError, match=r"adopting the schema was refused: data-loss-unconfirmed \(12 rows of other sources\); breaks-form: year"):
         api.wait_for_dataset_ingest("ds_1", "ing_1", "tok")
 
 
@@ -244,7 +244,7 @@ def test_a_refused_schema_change_raises_its_reason(calls):
     calls.answers = {"schema/get": None,
                      "schema/change": {"ok": False, "reason": "data-loss-unconfirmed", "rowCount": 12}}
 
-    with pytest.raises(PolyteiaAPIError, match=r"data-loss-unconfirmed \(12 rows\)") as exc:
+    with pytest.raises(PolyteiaAPIError, match=r"adopting the schema was refused: data-loss-unconfirmed \(12 rows\)") as exc:
         api.change_dataset_schema("ds_1", [{"name": "a", "type": "text"}], "tok", expected_version_id="sv_1")
 
     assert exc.value.code == "data-loss-unconfirmed"
