@@ -266,6 +266,17 @@ api.wait_for_dataset_ingest(ds_id, result["ingestId"], access_token)
 
 The data has to fit the dataset's schema; columns the schema doesn't have are left out. Read the schema with `get_dataset_schema`, and change it with `change_dataset_schema`. Adding optional columns keeps every row; any other change deletes all rows and needs `accept_data_loss=True`.
 
+#### Workspace attributes (`polyteia_sdk_python_v2`)
+
+An organization defines which attributes its workspaces have, and each workspace holds its own values. Both need an organization admin. Attributes from the platform's catalog, such as `bundesland` or `regionalschluessel`, bring their type and allowed values with them:
+
+```python
+api.get_or_add_system_workspace_attribute(org_id, "bundesland", access_token)
+api.set_workspace_attributes(ws_id, {"bundesland": "Niedersachsen"}, access_token)
+```
+
+A value the attribute doesn't allow is refused with a 422 that names the key.
+
 
 ---
 
