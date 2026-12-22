@@ -25,9 +25,14 @@ class Response:
         return self._body
 
 
+ADOPT_KNOWN = {"error": "adoptSchema and acceptDataLoss are true or false.",
+               "code": "dataset.upload.invalid-adopt-schema"}
+
+
 class Posts(list):
-    """Every rest_post made, plus how the probe answers."""
+    """Every rest_post made, plus how the probes answer."""
     probe = (400, MODE_REMOVED)
+    adopt_probe = (400, ADOPT_KNOWN)
 
 
 @pytest.fixture
@@ -36,8 +41,8 @@ def posts(monkeypatch):
 
     def rest_post(path, *, params=None, files=None, **kwargs):
         sent.append({"path": path, "params": params, "files": files})
-        if params == {"mode": "__probe__"}:
-            status, body = sent.probe
+        if params and "__probe__" in params.values():
+            status, body = sent.probe if "mode" in params else sent.adopt_probe
             raise PolyteiaAPIError("refused", status_code=status, code=body.get("code"), body=body)
         return Response({"ok": True, "ingestId": "ing_1", "sourceId": "src_1"})
 
@@ -81,6 +86,33 @@ def test_other_refusals_of_the_check_are_passed_on(posts):
     assert len(posts) == 1
 
 
+def test_adopting_the_schema_is_checked_first_and_sent_with_the_upload(posts):
+    api.upload_file("ds_1", TABLE, "tok", source="2026-06", adopt_schema=True, accept_data_loss=True)
+
+    assert [p["params"] for p in posts] == [
+        {"source": "2026-06", "adoptSchema": "__probe__"},
+        {"source": "2026-06", "adoptSchema": "true", "acceptDataLoss": "true"},
+    ]
+    assert posts[0]["files"] is None
+
+
+@pytest.mark.parametrize("probe", [(415, {"error": "Expected multipart/form-data"}), (400, {"error": "no file uploaded"})])
+def test_an_api_that_cannot_adopt_gets_nothing(posts, probe):
+    posts.adopt_probe = probe
+
+    with pytest.raises(PolyteiaAPIError, match="Nothing was uploaded"):
+        api.upload_file("ds_1", TABLE, "tok", adopt_schema=True)
+
+    assert len(posts) == 1
+
+
+def test_data_loss_is_only_accepted_when_adopting(posts):
+    with pytest.raises(ValueError):
+        api.upload_file("ds_1", TABLE, "tok", accept_data_loss=True)
+
+    assert posts == []
+
+
 @pytest.fixture
 def statuses(monkeypatch):
     answers = []
@@ -110,6 +142,16 @@ def test_a_file_that_does_not_fit_raises_its_problems(statuses):
     ]})
 
     with pytest.raises(PolyteiaAPIError, match=r"missing-column: year; incompatible-type: id \(expected BIGINT\)"):
+        api.wait_for_dataset_ingest("ds_1", "ing_1", "tok")
+
+
+def test_a_refused_adoption_raises_its_problems(statuses):
+    statuses.append({"status": "failed", "problems": [
+        {"kind": "data-loss-unconfirmed", "rowCount": 12},
+        {"kind": "breaks-form", "column": "year"},
+    ]})
+
+    with pytest.raises(PolyteiaAPIError, match=r"data-loss-unconfirmed \(12 rows of other sources\); breaks-form: year"):
         api.wait_for_dataset_ingest("ds_1", "ing_1", "tok")
 
 
