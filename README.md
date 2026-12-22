@@ -266,6 +266,14 @@ api.wait_for_dataset_ingest(ds_id, result["ingestId"], access_token)
 
 The data has to fit the dataset's schema; columns the schema doesn't have are left out. Read the schema with `get_dataset_schema`, and change it with `change_dataset_schema`. Adding optional columns keeps every row; any other change deletes all rows and needs `accept_data_loss=True`.
 
+An upload can instead make its columns the dataset's schema, for a pipeline whose schema follows the data:
+
+```python
+result = api.upload_file(ds_id, table, access_token, adopt_schema=True)
+```
+
+New columns are added as optional. Removing or retyping a column deletes the rows of the dataset's other sources, and needs `accept_data_loss=True` and the dataset owner's permission; a dataset with one source loses nothing. A failed ingest changes nothing.
+
 #### Workspace attributes (`polyteia_sdk_python_v2`)
 
 An organization defines which attributes its workspaces have, and each workspace holds its own values. Both need an organization admin. Attributes from the platform's catalog, such as `bundesland` or `regionalschluessel`, bring their type and allowed values with them:

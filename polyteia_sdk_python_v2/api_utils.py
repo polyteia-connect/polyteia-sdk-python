@@ -567,6 +567,7 @@ def get_dataset_metadata_cols(ds_id: str, access_token: str, API_URL: str = DEFA
 def upload_file(
     dataset_id: str, df: pa.Table, access_token: str, API_URL: str = DEFAULT_API_URL,
     source: Optional[str] = None, name: Optional[str] = None,
+    adopt_schema: bool = False, accept_data_loss: bool = False,
 ) -> dict:
     """Upload an Arrow table to one source of a dataset.
 
@@ -589,6 +590,13 @@ def upload_file(
     The table has to fit the dataset's schema; a dataset without one gets it
     from this upload. Columns the schema doesn't have are left out.
 
+    ``adopt_schema=True`` makes the table's columns the dataset's schema
+    instead. New columns are added as optional. Removing or retyping a column
+    deletes the rows of the dataset's other sources; that needs
+    ``accept_data_loss=True`` and the dataset owner's permission, or the ingest
+    fails and changes nothing. The rows of the source uploaded to are replaced
+    either way.
+
     The ingest is asynchronous: the returned dict carries its ``ingestId``, to
     pass to :func:`wait_for_dataset_ingest`, and the ``sourceId`` (``None``
     when the upload makes its source).
@@ -598,7 +606,15 @@ def upload_file(
         params["source"] = source
     if name is not None:
         params["name"] = name
-    if params:
+    if accept_data_loss and not adopt_schema:
+        raise ValueError("accept_data_loss only applies with adopt_schema=True")
+    if adopt_schema:
+        # An API that knows adopting also knows sources.
+        _require_schema_adoption(dataset_id, params, access_token, API_URL)
+        params["adoptSchema"] = "true"
+        if accept_data_loss:
+            params["acceptDataLoss"] = "true"
+    elif params:
         _require_upload_sources(dataset_id, access_token, API_URL)
 
     buffer = io.BytesIO()
@@ -642,10 +658,40 @@ def _require_upload_sources(dataset_id: str, access_token: str, API_URL: str) ->
     raise PolyteiaAPIError("Upload source check got an unexpected success; nothing was uploaded.")
 
 
+def _require_schema_adoption(dataset_id: str, target: dict, access_token: str, API_URL: str) -> None:
+    """Refuse an upload that adopts its schema unless the API understands it.
+
+    An API that predates it ignores ``adoptSchema`` and fits the table to the
+    schema, leaving new columns out. The probe sends an invalid value and no
+    file: an API that knows the flag refuses it as
+    ``dataset.upload.invalid-adopt-schema``. It names the upload's source
+    (``target``), which the API checks first.
+    """
+    try:
+        rest_post(
+            f"/api/upload/dataset/{dataset_id}",
+            access_token=access_token, params={**target, "adoptSchema": "__probe__"}, API_URL=API_URL,
+            context="Check schema adoption",
+        )
+    except PolyteiaAPIError as exc:
+        if exc.code == "dataset.upload.invalid-adopt-schema":
+            return
+        # A refusal with its own code, such as an invalid source key, is passed on.
+        if exc.status_code in (400, 415) and not exc.code:
+            raise PolyteiaAPIError(
+                "This Polyteia API cannot adopt an upload's columns as the schema; "
+                "it would leave new columns out. Nothing was uploaded.",
+                status_code=exc.status_code, body=exc.body,
+            ) from exc
+        raise
+    raise PolyteiaAPIError("Schema adoption check got an unexpected success; nothing was uploaded.")
+
+
 def get_dataset_ingest_status(ds_id: str, ingest_id: str, access_token: str, API_URL: str = DEFAULT_API_URL) -> dict:
     """Return an upload's ingest status: ``{"status": "pending" | "running" |
     "completed" | "failed", "errorMessage": ..., "problems": [...],
-    "sourceId": ...}``. ``problems`` says why a file didn't fit the schema."""
+    "sourceId": ...}``. ``problems`` says why a file didn't fit the schema,
+    or why adopting its columns was refused."""
     return rpc_call(
         "dataset", "getDatasetIngestStatus", {"id": ds_id, "ingestId": ingest_id},
         access_token=access_token, API_URL=API_URL, context="Get dataset ingest status",
@@ -687,12 +733,19 @@ def _ingest_failure(status: dict) -> str:
         return str(status.get("errorMessage"))
     described = []
     for problem in problems:
-        text = f"{problem.get('kind')}: {problem.get('column')}"
+        if "column" in problem:
+            text = f"{problem.get('kind')}: {problem['column']}"
+        else:
+            text = str(problem.get("kind"))
         if problem.get("expected"):
             text += f" (expected {problem['expected']})"
+        if "rowCount" in problem:
+            text += f" ({problem['rowCount']} rows of other sources)"
         described.append(text)
     prefix = f"{status['errorMessage']}; " if status.get("errorMessage") else ""
-    return prefix + "does not fit the dataset's schema: " + "; ".join(described)
+    adoption = any(str(p.get("kind")).startswith(("data-loss-", "breaks-")) for p in problems)
+    reason = "adopting the schema was refused: " if adoption else "does not fit the dataset's schema: "
+    return prefix + reason + "; ".join(described)
 
 
 # ---------------------------------------------------------------------------
