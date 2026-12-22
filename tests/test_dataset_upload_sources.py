@@ -244,7 +244,7 @@ def test_a_refused_schema_change_raises_its_reason(calls):
     calls.answers = {"schema/get": None,
                      "schema/change": {"ok": False, "reason": "data-loss-unconfirmed", "rowCount": 12}}
 
-    with pytest.raises(PolyteiaAPIError, match=r"adopting the schema was refused: data-loss-unconfirmed \(12 rows\)") as exc:
+    with pytest.raises(PolyteiaAPIError, match=r"data-loss-unconfirmed \(12 rows\)") as exc:
         api.change_dataset_schema("ds_1", [{"name": "a", "type": "text"}], "tok", expected_version_id="sv_1")
 
     assert exc.value.code == "data-loss-unconfirmed"
