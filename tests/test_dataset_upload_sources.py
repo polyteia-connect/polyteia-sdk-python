@@ -106,6 +106,16 @@ def test_an_api_that_cannot_adopt_gets_nothing(posts, probe):
     assert len(posts) == 1
 
 
+def test_a_coded_refusal_of_the_adoption_check_is_passed_on(posts):
+    posts.adopt_probe = (400, {"error": "not a key", "code": "dataset.upload.invalid-source-key"})
+
+    with pytest.raises(PolyteiaAPIError) as exc:
+        api.upload_file("ds_1", TABLE, "tok", source="bad key", adopt_schema=True)
+
+    assert exc.value.code == "dataset.upload.invalid-source-key"
+    assert len(posts) == 1
+
+
 def test_data_loss_is_only_accepted_when_adopting(posts):
     with pytest.raises(ValueError):
         api.upload_file("ds_1", TABLE, "tok", accept_data_loss=True)

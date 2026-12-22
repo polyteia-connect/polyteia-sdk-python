@@ -676,7 +676,8 @@ def _require_schema_adoption(dataset_id: str, target: dict, access_token: str, A
     except PolyteiaAPIError as exc:
         if exc.code == "dataset.upload.invalid-adopt-schema":
             return
-        if exc.status_code in (400, 415):
+        # A refusal with its own code, such as an invalid source key, is passed on.
+        if exc.status_code in (400, 415) and not exc.code:
             raise PolyteiaAPIError(
                 "This Polyteia API cannot adopt an upload's columns as the schema; "
                 "it would leave new columns out. Nothing was uploaded.",
