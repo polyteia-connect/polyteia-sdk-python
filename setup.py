@@ -7,7 +7,7 @@ def load_requirements(filename):
 
 setup(
     name="polyteia-sdk-python",
-    version="0.2.1",
+    version="0.2.2",
     packages=find_packages(),
     install_requires=load_requirements("requirements.txt"),
     extras_require={
